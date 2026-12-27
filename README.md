@@ -2,7 +2,7 @@
 
 Stock accounting API for a small shop. TypeScript, Express 5, Drizzle ORM and SQLite in one file.
 
-This is the project skeleton: it has a health check endpoint and no business logic yet.
+Employees sign in with email and password and get a token valid for 7 days. The first Administrator is created with a command-line script.
 
 ## Requirements
 
@@ -13,9 +13,13 @@ This is the project skeleton: it has a health check endpoint and no business log
 
 ```sh
 npm install
-cp .env.example .env   # optional: defaults work without it
+cp .env.example .env
+# Put a generated value into JWT_SECRET in .env (the command is in .env.example)
+npm run admin:create -- --email owner@example.com --name "Shop Owner"
 npm start
 ```
+
+`admin:create` asks for the password twice and does not show it.
 
 Check that the server works:
 
@@ -30,6 +34,7 @@ curl http://localhost:3000/health
 | --------------- | --------------------- | --------------------------------------------------------- |
 | `PORT`          | `3000`                | Port the HTTP server listens on                           |
 | `DATABASE_PATH` | `./data/inventory.db` | SQLite database file; its folder is created if missing    |
+| `JWT_SECRET`    | none, required        | Secret for signing tokens, at least 32 bytes. The server refuses to start without it. Changing it signs every Employee out |
 
 Variables are read from the environment and from `.env` if it exists.
 
@@ -42,10 +47,17 @@ Variables are read from the environment and from `.env` if it exists.
 | `npm test`            | Run the tests once (Vitest)                               |
 | `npm run typecheck`   | Check types with `tsc --noEmit`                           |
 | `npm run db:generate` | Generate a SQL migration from `src/features/**/*.schema.ts` |
+| `npm run admin:create -- --email <email> --name <name>` | Run migrations, then create an Employee with Role `admin`. Asks for the password twice in the terminal, without echo; never reads it from arguments or the environment. Needs `DATABASE_PATH` only, not `JWT_SECRET`. Exits with code 1 on invalid input, mismatched passwords or an existing email |
 
 ## Endpoints
 
 - `GET /health`: `200 {"status":"ok"}` when the server and database work, `503 {"status":"error"}` when the database does not answer.
+- `POST /auth/login`: body `{"email": "...", "password": "..."}`. The email is matched regardless of letter case and surrounding spaces.
+  - `200 {"token": "...", "expiresAt": "<ISO 8601>"}`: the token is valid for exactly 7 days.
+  - `401 {"error":"Invalid email or password"}` for an unknown email or a wrong password (the same body in both cases).
+  - `400 {"error":"..."}` for a malformed body.
+
+Error bodies have the shape `{"error": "<message>"}`.
 
 ## Project structure
 
@@ -53,8 +65,9 @@ Code is grouped by feature (domain area), not by technical role. See `docs/adr/0
 
 ```
 src/
-  app.ts              # createApp({ db }): mounts feature routers
+  app.ts              # createApp({ db, jwtSecret }): mounts feature routers
   server.ts           # config, database, migrations, listen
+  create-admin.ts     # admin:create script: creates an Administrator
   features/<feature>/ # routes, schema, service, repository, tests
   shared/             # config, database client, HTTP error handling
 drizzle/              # generated SQL migrations

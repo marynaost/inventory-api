@@ -3,9 +3,11 @@ import request from "supertest";
 import { createApp } from "../../app.ts";
 import { openDb } from "../../shared/db/client.ts";
 
+const jwtSecret = new TextEncoder().encode("test-secret-test-secret-test-secret");
+
 describe("GET /health", () => {
   it("returns 200 and status ok when the database answers", async () => {
-    const app = createApp({ db: openDb(":memory:") });
+    const app = createApp({ db: openDb(":memory:"), jwtSecret });
 
     const res = await request(app).get("/health");
 
@@ -16,7 +18,7 @@ describe("GET /health", () => {
   it("returns 503 and status error when the database is unavailable", async () => {
     const db = openDb(":memory:");
     db.$client.close();
-    const app = createApp({ db });
+    const app = createApp({ db, jwtSecret });
 
     const res = await request(app).get("/health");
 
@@ -27,7 +29,7 @@ describe("GET /health", () => {
 
 describe("unknown route", () => {
   it("returns 404 with a JSON body", async () => {
-    const app = createApp({ db: openDb(":memory:") });
+    const app = createApp({ db: openDb(":memory:"), jwtSecret });
 
     const res = await request(app).get("/no-such-route");
 

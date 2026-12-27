@@ -20,3 +20,10 @@ Status: ready-for-agent
 - [ ] Tests go through the HTTP seam (app factory, in-memory database, supertest) and create the Administrator through the same Employees service function the script calls. The terminal prompt is checked by hand.
 - [ ] README: `JWT_SECRET`, the `admin:create` script, the sign-in endpoint.
 - [ ] `npm test` and `npm run typecheck` pass.
+
+## Comments
+
+**Pre-implementation checks (2026-12-27, Node 26.15.0, jose 6.3.1):**
+
+- Built-in Argon2: the Node 26 crypto docs (v26.15.1) list `crypto.argon2` and `crypto.argon2Sync` as "Added in: v24.7.0" with no own Stability marker, so they inherit the `crypto` module's Stability 2 (Stable). A test call with `argon2id` ran without an experimental warning. Decision: use Argon2id, not scrypt. `memory` is in KiB, so 19 MiB is `memory: 19456`.
+- `jose` time source: `jwtVerify` uses `options.currentDate ?? new Date()`, and `SignJWT.setIssuedAt()` without an argument uses `new Date()` (`dist/webapi/lib/jwt_claims_set.js`). Vitest fake timers that fake `Date` therefore move `jose`'s clock. No clock dependency is added to the app factory.
