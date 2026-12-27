@@ -4,22 +4,22 @@
 
 **Blocked by:** None (can start immediately)
 
-Status: ready-for-agent
+Status: done
 
 **Manual check:** run `npm run admin:create -- --email <email> --name <name>`, enter the password twice, start the server, then `POST /auth/login` with that email and password returns a token.
 
-- [ ] Before writing code: check in the Node 26 docs whether the built-in Argon2 API is stable (otherwise use built-in scrypt, per ADR-0003), and whether `jose` takes the current time from `Date.now()` (otherwise add an optional clock to the app factory dependencies). Record the findings under `## Comments` in this file.
-- [ ] New dependency `jose`.
-- [ ] One migration adds the Employee table and the session table as described in the spec.
-- [ ] Config requires `JWT_SECRET` of at least 32 bytes and throws otherwise; tested. `.env.example` lists it with a placeholder and a command that generates a value.
-- [ ] The app factory takes the signing secret as a dependency next to the database.
-- [ ] The Employees service creates an Employee (email trimmed and lower-cased, unique; name not empty; password 8 to 256 characters; Role `admin` or `storekeeper`) and verifies an email and password pair. Passwords are stored only as salted Argon2id (or scrypt) hashes.
-- [ ] `POST /auth/login` is public. `200 {token, expiresAt}` for valid credentials, also with different email case and surrounding spaces. The token is HS256 with claims `sub`, `jti`, `iat`, `exp` and lives exactly 7 days; a session row is created with the same expiry.
-- [ ] `POST /auth/login` returns `401 {"error":"Invalid email or password"}` for an unknown email and for a wrong password, with the same body; `400` for a malformed body.
-- [ ] `npm run admin:create -- --email <email> --name <name>` asks for the password twice without echo, never reads it from arguments or environment, runs migrations, and creates an Employee with Role `admin`. It does not need `JWT_SECRET`. Invalid input, mismatched passwords or an existing email print a message and exit with code 1.
-- [ ] Tests go through the HTTP seam (app factory, in-memory database, supertest) and create the Administrator through the same Employees service function the script calls. The terminal prompt is checked by hand.
-- [ ] README: `JWT_SECRET`, the `admin:create` script, the sign-in endpoint.
-- [ ] `npm test` and `npm run typecheck` pass.
+- [x] Before writing code: check in the Node 26 docs whether the built-in Argon2 API is stable (otherwise use built-in scrypt, per ADR-0003), and whether `jose` takes the current time from `Date.now()` (otherwise add an optional clock to the app factory dependencies). Record the findings under `## Comments` in this file.
+- [x] New dependency `jose`.
+- [x] One migration adds the Employee table and the session table as described in the spec.
+- [x] Config requires `JWT_SECRET` of at least 32 bytes and throws otherwise; tested. `.env.example` lists it with a placeholder and a command that generates a value.
+- [x] The app factory takes the signing secret as a dependency next to the database.
+- [x] The Employees service creates an Employee (email trimmed and lower-cased, unique; name not empty; password 8 to 256 characters; Role `admin` or `storekeeper`) and verifies an email and password pair. Passwords are stored only as salted Argon2id (or scrypt) hashes.
+- [x] `POST /auth/login` is public. `200 {token, expiresAt}` for valid credentials, also with different email case and surrounding spaces. The token is HS256 with claims `sub`, `jti`, `iat`, `exp` and lives exactly 7 days; a session row is created with the same expiry.
+- [x] `POST /auth/login` returns `401 {"error":"Invalid email or password"}` for an unknown email and for a wrong password, with the same body; `400` for a malformed body.
+- [x] `npm run admin:create -- --email <email> --name <name>` asks for the password twice without echo, never reads it from arguments or environment, runs migrations, and creates an Employee with Role `admin`. It does not need `JWT_SECRET`. Invalid input, mismatched passwords or an existing email print a message and exit with code 1.
+- [x] Tests go through the HTTP seam (app factory, in-memory database, supertest) and create the Administrator through the same Employees service function the script calls. The terminal prompt is checked by hand.
+- [x] README: `JWT_SECRET`, the `admin:create` script, the sign-in endpoint.
+- [x] `npm test` and `npm run typecheck` pass.
 
 ## Comments
 
