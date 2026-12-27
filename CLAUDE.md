@@ -18,6 +18,8 @@
 
 Issues live as local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
 
+A feature is complete when every ticket in `.scratch/<feature>/issues/` has `Status: done`. Leave the spec and tickets of a complete feature unread, even when they come up in a search: for that feature, the code, `docs/adr/` and `GLOSSARY.md` are the source of truth. Read them only when the user asks for it.
+
 ### Triage labels
 
 Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
