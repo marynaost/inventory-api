@@ -59,6 +59,11 @@ Every endpoint except `GET /health` and `POST /auth/login` requires the header `
   - `401 {"error":"Invalid email or password"}` for an unknown email or a wrong password (the same body in both cases).
   - `400 {"error":"..."}` for a malformed body.
 - `POST /auth/logout`: no body. `204`; the token stops working at once. Other devices of the same Employee stay signed in. Repeating it with the same token returns `401`.
+- `POST /employees` (Administrator only): body `{"email": "...", "name": "...", "password": "...", "role": "admin"}`; `role` is `admin` or `storekeeper`. Adds an Employee, who can sign in at once.
+  - `201 {"id": 2, "email": "...", "name": "...", "role": "...", "createdAt": "<ISO 8601>"}`: the email is stored in lower case and without surrounding spaces. The password is never returned.
+  - `400 {"error":"..."}` for a missing field, empty name, invalid email, password shorter than 8 or longer than 256 characters, or unknown Role.
+  - `403 {"error":"Forbidden"}` for a Storekeeper.
+  - `409 {"error":"Email already in use"}` for an email that is taken, in any letter case or with surrounding spaces.
 
 Error bodies have the shape `{"error": "<message>"}`.
 
