@@ -51,13 +51,22 @@ Variables are read from the environment and from `.env` if it exists.
 
 ## Endpoints
 
+Every endpoint except `GET /health` and `POST /auth/login` requires the header `Authorization: Bearer <token>`. Without a valid token the answer is always `401 {"error":"Unauthorized"}`, also for unknown paths. With a valid token an unknown path returns `404`. New endpoints are protected automatically: see `docs/adr/0004-authentication-by-default.md`.
+
 - `GET /health`: `200 {"status":"ok"}` when the server and database work, `503 {"status":"error"}` when the database does not answer.
 - `POST /auth/login`: body `{"email": "...", "password": "..."}`. The email is matched regardless of letter case and surrounding spaces.
   - `200 {"token": "...", "expiresAt": "<ISO 8601>"}`: the token is valid for exactly 7 days.
   - `401 {"error":"Invalid email or password"}` for an unknown email or a wrong password (the same body in both cases).
   - `400 {"error":"..."}` for a malformed body.
+- `POST /auth/logout`: no body. `204`; the token stops working at once. Other devices of the same Employee stay signed in. Repeating it with the same token returns `401`.
 
 Error bodies have the shape `{"error": "<message>"}`.
+
+## Client contract
+
+- Keep the token in the platform's secure storage: Keychain (iOS, macOS), Keystore (Android), or an httpOnly cookie or memory in a browser. Never keep it in plain local storage.
+- On sign-out, call `POST /auth/logout` and delete the token locally even if the call fails.
+- On any `401` from an endpoint that requires a token, delete the token and ask the Employee to sign in again.
 
 ## Project structure
 

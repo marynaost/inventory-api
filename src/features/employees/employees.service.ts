@@ -73,6 +73,11 @@ export async function createEmployee(db: Db, input: NewEmployee): Promise<Employ
   return toEmployee(row);
 }
 
+export function findEmployeeById(db: Db, id: number): Employee | null {
+  const row = db.select().from(employees).where(eq(employees.id, id)).get();
+  return row ? toEmployee(row) : null;
+}
+
 // Returns the Employee for a matching email and password, otherwise null.
 export async function verifyCredentials(
   db: Db,

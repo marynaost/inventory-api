@@ -26,14 +26,3 @@ describe("GET /health", () => {
     expect(res.body).toEqual({ status: "error" });
   });
 });
-
-describe("unknown route", () => {
-  it("returns 404 with a JSON body", async () => {
-    const app = createApp({ db: openDb(":memory:"), jwtSecret });
-
-    const res = await request(app).get("/no-such-route");
-
-    expect(res.status).toBe(404);
-    expect(res.body).toEqual({ error: "Not found" });
-  });
-});

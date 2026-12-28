@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
-import { decodeJwt, decodeProtectedHeader, jwtVerify } from "jose";
+import { sql } from "drizzle-orm";
+import { decodeJwt, decodeProtectedHeader, jwtVerify, SignJWT } from "jose";
 import type { Express } from "express";
 import { createApp } from "../../app.ts";
-import { openDb } from "../../shared/db/client.ts";
+import { openDb, type Db } from "../../shared/db/client.ts";
 import { migrateDb } from "../../shared/db/migrate.ts";
 import { createEmployee } from "../employees/employees.service.ts";
 
@@ -17,14 +18,46 @@ const admin = {
   role: "admin",
 } as const;
 
+let db: Db;
 let app: Express;
 
 beforeEach(async () => {
-  const db = openDb(":memory:");
+  db = openDb(":memory:");
   migrateDb(db);
   await createEmployee(db, admin);
   app = createApp({ db, jwtSecret });
 });
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+// Moves only `Date`; timers stay real, so supertest keeps working.
+function moveClockTo(time: number) {
+  vi.useFakeTimers({ toFake: ["Date"], now: time });
+}
+
+async function signIn(employee: { email: string; password: string } = admin): Promise<string> {
+  const res = await request(app)
+    .post("/auth/login")
+    .send({ email: employee.email, password: employee.password });
+  expect(res.status).toBe(200);
+  return res.body.token;
+}
+
+function getUnknownPath(token: string) {
+  return request(app).get("/no-such-route").set("Authorization", `Bearer ${token}`);
+}
+
+function logout(token: string) {
+  return request(app).post("/auth/logout").set("Authorization", `Bearer ${token}`);
+}
+
+async function expectUnauthorized(pending: request.Test) {
+  const res = await pending;
+  expect(res.status).toBe(401);
+  expect(res.body).toEqual({ error: "Unauthorized" });
+}
 
 describe("POST /auth/login", () => {
   it("returns a token and its expiry for valid credentials", async () => {
@@ -118,5 +151,155 @@ describe("POST /auth/login", () => {
 
     expect(res.status).toBe(400);
     expect(res.body).toEqual({ error: expect.any(String) });
+  });
+});
+
+describe("authentication by default", () => {
+  it("returns 404 for an unknown path with a valid token", async () => {
+    const res = await getUnknownPath(await signIn());
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Not found" });
+  });
+
+  it("returns 401 for an unknown path without a token", async () => {
+    await expectUnauthorized(request(app).get("/no-such-route"));
+  });
+
+  it("returns 401, not 400, for a malformed body without a token", async () => {
+    await expectUnauthorized(
+      request(app)
+        .post("/no-such-route")
+        .set("Content-Type", "application/json")
+        .send('{"email": '),
+    );
+  });
+
+  it("lets GET /health through without a token", async () => {
+    const res = await request(app).get("/health");
+
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("a token that is not valid", () => {
+  it.each([
+    ["an empty header", () => ""],
+    ["the token without a scheme", (token: string) => token],
+    ["another scheme", (token: string) => `Basic ${token}`],
+    ["a scheme without a token", () => "Bearer"],
+    ["a malformed token", () => "Bearer not-a-token"],
+    ["a token with a damaged signature", (token: string) => `Bearer ${token.slice(0, -10)}`],
+  ])("is refused for %s", async (_label, header) => {
+    const token = await signIn();
+
+    await expectUnauthorized(
+      request(app).get("/no-such-route").set("Authorization", header(token)),
+    );
+  });
+
+  it("is refused when signed with another secret, even for an existing session", async () => {
+    const otherSecret = new TextEncoder().encode("other-secret-other-secret-other-secret");
+    const forged = await new SignJWT(decodeJwt(await signIn()))
+      .setProtectedHeader({ alg: "HS256" })
+      .sign(otherSecret);
+
+    await expectUnauthorized(getUnknownPath(forged));
+  });
+
+  it("works until 7 days have passed and is refused after that", async () => {
+    const token = await signIn();
+    const expiresAt = decodeJwt(token).exp! * 1000;
+
+    moveClockTo(expiresAt - 1000);
+    expect((await getUnknownPath(token)).status).toBe(404);
+
+    moveClockTo(expiresAt);
+    await expectUnauthorized(getUnknownPath(token));
+  });
+
+  it("is refused when its session has expired, even if the token itself has not", async () => {
+    const payload = decodeJwt(await signIn());
+    const expiresAt = payload.exp! * 1000;
+    const longLived = await new SignJWT({ ...payload, exp: payload.exp! + 60 })
+      .setProtectedHeader({ alg: "HS256" })
+      .sign(jwtSecret);
+    expect((await getUnknownPath(longLived)).status).toBe(404);
+
+    moveClockTo(expiresAt);
+
+    await expectUnauthorized(getUnknownPath(longLived));
+  });
+
+  it("is refused when its Employee was removed from the database", async () => {
+    const token = await signIn();
+    db.run(sql`delete from employees where email = ${admin.email}`);
+
+    await expectUnauthorized(getUnknownPath(token));
+  });
+});
+
+describe("session cleanup on sign-in", () => {
+  it("deletes expired sessions of every Employee, so their tokens stay refused even if the clock goes back", async () => {
+    const storekeeper = { ...admin, email: "keeper@shop.test", role: "storekeeper" };
+    await createEmployee(db, storekeeper);
+    const start = Date.now();
+    const old = await signIn();
+    const oldOfStorekeeper = await signIn(storekeeper);
+
+    moveClockTo(start + SEVEN_DAYS_SECONDS * 1000);
+    const fresh = await signIn();
+    await expectUnauthorized(getUnknownPath(old));
+    expect((await getUnknownPath(fresh)).status).toBe(404);
+
+    moveClockTo(start);
+    await expectUnauthorized(getUnknownPath(old));
+    await expectUnauthorized(getUnknownPath(oldOfStorekeeper));
+  });
+
+  it("keeps tokens of signed-out sessions refused and other sessions signed in", async () => {
+    const signedOut = await signIn();
+    const active = await signIn();
+    await logout(signedOut);
+
+    await signIn();
+
+    await expectUnauthorized(getUnknownPath(signedOut));
+    expect((await getUnknownPath(active)).status).toBe(404);
+  });
+});
+
+describe("POST /auth/logout", () => {
+  it("returns 204, after which the same token is refused", async () => {
+    const token = await signIn();
+
+    const res = await logout(token);
+
+    expect(res.status).toBe(204);
+    expect((await getUnknownPath(token)).status).toBe(401);
+    await expectUnauthorized(logout(token));
+  });
+
+  it("signs out even when the request has a malformed body", async () => {
+    const token = await signIn();
+
+    const res = await logout(token).set("Content-Type", "application/json").send('{"a": ');
+
+    expect(res.status).toBe(204);
+    await expectUnauthorized(getUnknownPath(token));
+  });
+
+  it("leaves another session of the same Employee signed in", async () => {
+    const phone = await signIn();
+    const computer = await signIn();
+
+    await logout(phone);
+
+    expect((await getUnknownPath(phone)).status).toBe(401);
+    expect((await getUnknownPath(computer)).status).toBe(404);
+  });
+
+  it("returns 401 without a token", async () => {
+    await expectUnauthorized(request(app).post("/auth/logout"));
   });
 });

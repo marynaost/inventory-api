@@ -2,7 +2,7 @@ import express, { type Express } from "express";
 import type { Db } from "./shared/db/client.ts";
 import { errorHandler, notFoundHandler } from "./shared/http/errors.ts";
 import { healthRouter } from "./features/health/health.routes.ts";
-import { authPublicRouter } from "./features/auth/auth.routes.ts";
+import { authProtectedRouter, authPublicRouter, requireAuth } from "./features/auth/auth.routes.ts";
 
 export interface AppDeps {
   db: Db;
@@ -12,10 +12,16 @@ export interface AppDeps {
 export function createApp({ db, jwtSecret }: AppDeps): Express {
   const app = express();
 
-  app.use(express.json());
-
   app.use("/health", healthRouter(db));
   app.use("/auth", authPublicRouter({ db, jwtSecret }));
+
+  // Everything below requires a valid token.
+  // See docs/adr/0004-authentication-by-default.md.
+  app.use(requireAuth({ db, jwtSecret }));
+  // Before express.json(): sign-out has no body, so a malformed one must not stop it.
+  app.use("/auth", authProtectedRouter({ db }));
+  // After requireAuth, so a request without a token gets 401 whatever its body is.
+  app.use(express.json());
 
   app.use(notFoundHandler);
   app.use(errorHandler);
