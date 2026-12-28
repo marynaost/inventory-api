@@ -244,6 +244,8 @@ describe("session cleanup on sign-in", () => {
     const storekeeper = { ...admin, email: "keeper@shop.test", role: "storekeeper" };
     await createEmployee(db, storekeeper);
     const start = Date.now();
+    // Session times are whole seconds: stop the clock, so both sign-ins below happen at `start`.
+    moveClockTo(start);
     const old = await signIn();
     const oldOfStorekeeper = await signIn(storekeeper);
 
