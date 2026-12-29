@@ -4,6 +4,7 @@ import { errorHandler, notFoundHandler } from "./shared/http/errors.ts";
 import { healthRouter } from "./features/health/health.routes.ts";
 import { authProtectedRouter, authPublicRouter, requireAuth } from "./features/auth/auth.routes.ts";
 import { employeesRouter } from "./features/employees/employees.routes.ts";
+import { stockRouter } from "./features/stock/stock.routes.ts";
 
 export interface AppDeps {
   db: Db;
@@ -24,6 +25,7 @@ export function createApp({ db, jwtSecret }: AppDeps): Express {
   // After requireAuth, so a request without a token gets 401 whatever its body is.
   app.use(express.json());
   app.use("/employees", employeesRouter(db));
+  app.use(stockRouter(db));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
