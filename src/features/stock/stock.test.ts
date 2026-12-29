@@ -333,6 +333,7 @@ describe("stock access", () => {
         await auth(request(app).post(`/products/${product.id}/receipts`)).send({ quantity: 1 }),
         await auth(request(app).post(`/products/${product.id}/write-offs`)).send({ quantity: 1 }),
         await auth(request(app).get("/stock-levels")),
+        await auth(request(app).get(`/products/${product.id}/movements`)),
       ]) {
         expect(res.status).toBe(401);
         expect(res.body).toEqual({ error: "Unauthorized" });
@@ -790,5 +791,125 @@ describe("POST /products/:id/write-offs", () => {
 
     expect(res.status).toBe(404);
     expect(res.body).toEqual({ error: "Not found" });
+  });
+});
+
+function getMovements(productId: number | string, token = keeperToken) {
+  return request(app).get(`/products/${productId}/movements`).set("Authorization", `Bearer ${token}`);
+}
+
+describe("GET /products/:id/movements", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("lists the Product's Stock Movements newest first, each with the Employee who recorded it", async () => {
+    const otherKeeper = { ...storekeeper, email: "second@shop.test", name: "Second Keeper" };
+    const otherKeeperId = (await createEmployee(db, otherKeeper)).id;
+    const otherKeeperToken = await getToken(otherKeeper);
+    const product = await addProduct(flour);
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-04T05:00:00.000Z") });
+    const receipt = await postReceipt(product.id, { quantity: 5, note: "Delivery" });
+    vi.setSystemTime(new Date("2026-03-04T06:00:00.000Z"));
+    const writeOff = await postWriteOff(product.id, { quantity: 1.25 }, otherKeeperToken);
+
+    const res = await getMovements(product.id);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([
+      {
+        id: writeOff.body.id,
+        productId: product.id,
+        type: "write-off",
+        quantity: 1.25,
+        note: null,
+        recordedAt: "2026-03-04T06:00:00.000Z",
+        recordedBy: { id: otherKeeperId, name: "Second Keeper" },
+      },
+      {
+        id: receipt.body.id,
+        productId: product.id,
+        type: "receipt",
+        quantity: 5,
+        note: "Delivery",
+        recordedAt: "2026-03-04T05:00:00.000Z",
+        recordedBy: { id: keeperId, name: "Store Keeper" },
+      },
+    ]);
+  });
+
+  it("orders Stock Movements recorded at the same time by id, highest first", async () => {
+    const product = await addProduct(flour);
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-04T05:00:00.000Z") });
+    const ids = [];
+    for (const quantity of [1, 2, 3]) {
+      ids.push((await postReceipt(product.id, { quantity })).body.id);
+    }
+
+    const res = await getMovements(product.id);
+
+    expect(res.status).toBe(200);
+    expect(res.body.map((movement: { id: number }) => movement.id)).toEqual(ids.toReversed());
+    expect(res.body.map((movement: { quantity: number }) => movement.quantity)).toEqual([3, 2, 1]);
+  });
+
+  it("orders by time before id, even when the server clock went back", async () => {
+    const product = await addProduct(flour);
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-04T06:00:00.000Z") });
+    await addReceipt(product.id, 1);
+    vi.setSystemTime(new Date("2026-03-04T05:00:00.000Z"));
+    await addReceipt(product.id, 2);
+
+    const res = await getMovements(product.id);
+
+    expect(res.status).toBe(200);
+    expect(res.body.map((movement: { recordedAt: string }) => movement.recordedAt)).toEqual([
+      "2026-03-04T06:00:00.000Z",
+      "2026-03-04T05:00:00.000Z",
+    ]);
+  });
+
+  it("lists only the Stock Movements of the given Product", async () => {
+    const product = await addProduct(flour);
+    const other = await addProduct({ name: "Sugar", sku: "SU-001", unit: "kg" });
+    await addReceipt(product.id, 1);
+    await addReceipt(other.id, 2);
+
+    const res = await getMovements(product.id);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([expect.objectContaining({ productId: product.id, quantity: 1 })]);
+  });
+
+  it("returns an empty list for a Product with no Stock Movements", async () => {
+    const product = await addProduct(flour);
+
+    const res = await getMovements(product.id);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([]);
+  });
+
+  it.each([
+    ["an unknown id", "999"],
+    ["a non-integer id", "abc"],
+    ["a fractional id", "1.5"],
+  ])("returns 404 for %s", async (_label, id) => {
+    await addProduct(flour);
+
+    const res = await getMovements(id);
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Not found" });
+  });
+
+  it("lets an Administrator see the movement history", async () => {
+    const product = await addProduct(flour);
+    await addReceipt(product.id, 2);
+
+    const res = await getMovements(product.id, adminToken);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([expect.objectContaining({ type: "receipt", quantity: 2 })]);
   });
 });

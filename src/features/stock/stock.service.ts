@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import type { Db } from "../../shared/db/client.ts";
 import { findEmployeeNames } from "../employees/employees.service.ts";
 import { products, STOCK_MOVEMENT_TYPES, stockMovements, UNITS_OF_MEASURE } from "./stock.schema.ts";
@@ -235,20 +235,45 @@ function normalizeNote(input: string | null | undefined): string | null {
   return note === "" ? null : note;
 }
 
-function toStockMovement(db: Db, row: typeof stockMovements.$inferSelect): StockMovement {
-  const [recordedBy] = findEmployeeNames(db, [row.recordedBy]);
-  if (!recordedBy) {
-    throw new Error(`Employee ${row.recordedBy} of Stock Movement ${row.id} not found`);
+// Returns the Product's Stock Movements newest first, ties by id highest first,
+// or null if there is no Product with this id.
+export function listStockMovements(db: Db, productId: number): StockMovement[] | null {
+  if (!findProductById(db, productId)) {
+    return null;
   }
-  return {
-    id: row.id,
-    productId: row.productId,
-    type: row.type,
-    quantity: fromThousandths(row.quantity),
-    note: row.note,
-    recordedAt: new Date(row.recordedAt),
-    recordedBy,
-  };
+  const rows = db
+    .select()
+    .from(stockMovements)
+    .where(eq(stockMovements.productId, productId))
+    .orderBy(desc(stockMovements.recordedAt), desc(stockMovements.id))
+    .all();
+  return toStockMovements(db, rows);
+}
+
+function toStockMovement(db: Db, row: typeof stockMovements.$inferSelect): StockMovement {
+  const [movement] = toStockMovements(db, [row]);
+  return movement;
+}
+
+// Looks up the names of all recording Employees in one query.
+function toStockMovements(db: Db, rows: (typeof stockMovements.$inferSelect)[]): StockMovement[] {
+  const ids = [...new Set(rows.map((row) => row.recordedBy))];
+  const employeesById = new Map(findEmployeeNames(db, ids).map((employee) => [employee.id, employee]));
+  return rows.map((row) => {
+    const recordedBy = employeesById.get(row.recordedBy);
+    if (!recordedBy) {
+      throw new Error(`Employee ${row.recordedBy} of Stock Movement ${row.id} not found`);
+    }
+    return {
+      id: row.id,
+      productId: row.productId,
+      type: row.type,
+      quantity: fromThousandths(row.quantity),
+      note: row.note,
+      recordedAt: new Date(row.recordedAt),
+      recordedBy,
+    };
+  });
 }
 
 // Stock Levels

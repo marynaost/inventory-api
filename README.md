@@ -90,6 +90,7 @@ A Product is `{"id": 1, "name": "...", "sku": "...", "unit": "kg", "reorderLevel
   - `400 {"error":"..."}` for an invalid quantity or note, by the same rules as for a Receipt. The rule that a quantity in `pcs` is whole needs the Product, so for an unknown Product it gives `404`.
   - `404 {"error":"Not found"}` for an unknown Product.
   - `409 {"error":"Write-off is larger than the Stock Level", "stockLevel": 0.3}` when the quantity is larger than the current Stock Level, even by `0.001`. Nothing is recorded, so a Stock Level is never negative.
+- `GET /products/:id/movements`: `200` with all Stock Movements of the Product, each in the same shape as the `201` answer of a Receipt or Write-off. `recordedBy` names the Employee who recorded it. Newest first; Stock Movements with the same `recordedAt` are ordered by id, highest first. A Product with no Stock Movements gives `200 []`.
 - `GET /stock-levels`: `200` with one row per Product, sorted like `GET /products`: `{"productId": 1, "name": "...", "sku": "...", "unit": "kg", "stockLevel": 2.5}`. A Product with no Stock Movements has `stockLevel: 0`.
 
 Stock Movements are never changed or deleted, and Products are never deleted: there are no endpoints for it. See `docs/adr/0005-append-only-stock-movements.md`.

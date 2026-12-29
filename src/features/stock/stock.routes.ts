@@ -8,6 +8,7 @@ import {
   InvalidStockMovementError,
   listProducts,
   listStockLevels,
+  listStockMovements,
   recordReceipt,
   recordWriteOff,
   renameProduct,
@@ -144,6 +145,16 @@ export function stockRouter(db: Db): Router {
       }
       throw err;
     }
+  });
+
+  router.get("/products/:id/movements", (req, res) => {
+    const productId = parseProductId(req.params.id);
+    const movements = productId === null ? null : listStockMovements(db, productId);
+    if (!movements) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    res.json(movements.map(movementToJson));
   });
 
   router.get("/stock-levels", (_req, res) => {
