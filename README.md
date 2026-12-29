@@ -49,6 +49,16 @@ Variables are read from the environment and from `.env` if it exists.
 | `npm run db:generate` | Generate a SQL migration from `src/features/**/*.schema.ts` |
 | `npm run admin:create -- --email <email> --name <name>` | Run migrations, then create an Employee with Role `admin`. Asks for the password twice in the terminal, without echo; never reads it from arguments or the environment. Needs `DATABASE_PATH` only, not `JWT_SECRET`. Exits with code 1 on invalid input, mismatched passwords or an existing email |
 
+## Employee accounts
+
+There is no public registration: nobody can create their own account. Accounts are made like this:
+
+1. The first Administrator is created with `npm run admin:create` on the server. This is a script, not an HTTP endpoint.
+2. An Administrator signs in with `POST /auth/login` and adds other Employees, Administrators or Storekeepers, with `POST /employees`. Only an Administrator may do this; it needs a token.
+3. The Administrator gives the new Employee their password. Passwords never change.
+
+So without a token only `GET /health` and `POST /auth/login` work.
+
 ## Endpoints
 
 Every endpoint except `GET /health` and `POST /auth/login` requires the header `Authorization: Bearer <token>`. Without a valid token the answer is always `401 {"error":"Unauthorized"}`, also for unknown paths. With a valid token an unknown path returns `404`. New endpoints are protected automatically: see `docs/adr/0004-authentication-by-default.md`.
