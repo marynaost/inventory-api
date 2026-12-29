@@ -1,6 +1,6 @@
 # 04: Movement history of a Product
 
-Status: ready-for-agent
+Status: done
 
 **Spec:** `.scratch/stock/spec.md`
 
@@ -8,11 +8,11 @@ Status: ready-for-agent
 
 **Blocked by:** 02 (Receipts and Stock Levels)
 
-- [ ] `GET /products/:id/movements` answers `200` with the Product's Stock Movements in the same shape as the `POST` responses.
-- [ ] The order is newest first; Stock Movements with the same `recordedAt` are ordered by id, highest first. Tests control time with vitest fake timers.
-- [ ] Each Stock Movement shows `recordedBy: {id, name}` of the Employee who recorded it, also when different Storekeepers recorded them.
-- [ ] A Product with no Stock Movements gives `200` with an empty list.
-- [ ] An unknown or non-integer Product id gives `404`.
-- [ ] An Administrator gets `200`; without a token the answer is `401`.
-- [ ] The new employees service function is covered through this endpoint, with no separate tests.
-- [ ] If ticket 03 is done, a test shows a Write-off in the history; otherwise Receipts are enough.
+- [x] `GET /products/:id/movements` answers `200` with the Product's Stock Movements in the same shape as the `POST` responses.
+- [x] The order is newest first; Stock Movements with the same `recordedAt` are ordered by id, highest first. Tests control time with vitest fake timers.
+- [x] Each Stock Movement shows `recordedBy: {id, name}` of the Employee who recorded it, also when different Storekeepers recorded them.
+- [x] A Product with no Stock Movements gives `200` with an empty list.
+- [x] An unknown or non-integer Product id gives `404`.
+- [x] An Administrator gets `200`; without a token the answer is `401`.
+- [x] The new employees service function is covered through this endpoint, with no separate tests.
+- [x] If ticket 03 is done, a test shows a Write-off in the history; otherwise Receipts are enough.
