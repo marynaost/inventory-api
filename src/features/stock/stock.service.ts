@@ -141,6 +141,15 @@ export interface NewStockMovement {
 
 export class InvalidStockMovementError extends Error {}
 
+export class InsufficientStockError extends Error {
+  readonly stockLevel: number;
+
+  constructor(stockLevel: number) {
+    super("Write-off is larger than the Stock Level");
+    this.stockLevel = stockLevel;
+  }
+}
+
 const NOTE_MAX_CHARS = 500;
 
 // Returns the recorded Receipt, or null if there is no Product with this id.
@@ -155,7 +164,8 @@ export function recordReceipt(
   if (!product) {
     return null;
   }
-  const quantity = toThousandths(input.quantity, product.unit);
+  const quantity = toThousandths(input.quantity);
+  checkUnit(quantity, product.unit);
   const note = normalizeNote(input.note);
   const row = db
     .insert(stockMovements)
@@ -169,6 +179,50 @@ export function recordReceipt(
     })
     .returning()
     .get();
+  return toStockMovement(db, row);
+}
+
+// Returns the recorded Write-off, or null if there is no Product with this id;
+// pass null for an id that cannot name a Product.
+// Checks in this order: InvalidStockMovementError for invalid input, null for an unknown Product,
+// InvalidStockMovementError for a fractional quantity in pieces,
+// InsufficientStockError for a quantity larger than the Stock Level.
+export function recordWriteOff(
+  db: Db,
+  productId: number | null,
+  input: NewStockMovement,
+  recordedById: number,
+): StockMovement | null {
+  const quantity = toThousandths(input.quantity);
+  const note = normalizeNote(input.note);
+  const product = productId === null ? null : findProductById(db, productId);
+  if (!product) {
+    return null;
+  }
+  checkUnit(quantity, product.unit);
+  // Reads the Stock Level and inserts in one transaction, so no other Write-off can come in between.
+  const row = db.transaction((tx) => {
+    const { stockLevel } = tx
+      .select({ stockLevel: stockLevelSum })
+      .from(stockMovements)
+      .where(eq(stockMovements.productId, product.id))
+      .get() ?? { stockLevel: 0 };
+    if (quantity > stockLevel) {
+      throw new InsufficientStockError(fromThousandths(stockLevel));
+    }
+    return tx
+      .insert(stockMovements)
+      .values({
+        productId: product.id,
+        type: "write-off",
+        quantity,
+        note,
+        recordedBy: recordedById,
+        recordedAt: Date.now(),
+      })
+      .returning()
+      .get();
+  });
   return toStockMovement(db, row);
 }
 
@@ -207,6 +261,12 @@ export interface StockLevel {
   stockLevel: number;
 }
 
+// The Stock Level in thousandths, 0 when there are no Stock Movements.
+const stockLevelSum = sql<number>`coalesce(sum(case ${stockMovements.type}
+  when 'receipt' then ${stockMovements.quantity}
+  when 'write-off' then -${stockMovements.quantity}
+end), 0)`;
+
 // One row per Product, sorted like listProducts. The Stock Level is summed in SQL over thousandths, so it is exact.
 export function listStockLevels(db: Db): StockLevel[] {
   return db
@@ -215,10 +275,7 @@ export function listStockLevels(db: Db): StockLevel[] {
       name: products.name,
       sku: products.sku,
       unit: products.unit,
-      stockLevel: sql<number>`coalesce(sum(case ${stockMovements.type}
-        when 'receipt' then ${stockMovements.quantity}
-        when 'write-off' then -${stockMovements.quantity}
-      end), 0)`,
+      stockLevel: stockLevelSum,
     })
     .from(products)
     .leftJoin(stockMovements, eq(stockMovements.productId, products.id))
@@ -236,7 +293,8 @@ const THOUSANDTHS_PER_UNIT = 1000;
 const MAX_QUANTITY = 1_000_000_000;
 
 // Returns a quantity greater than zero in thousandths, or throws InvalidStockMovementError.
-function toThousandths(quantity: number, unit: UnitOfMeasure): number {
+// The rule for the Unit of measure is checked by checkUnit.
+function toThousandths(quantity: number): number {
   if (!Number.isFinite(quantity) || quantity <= 0 || quantity > MAX_QUANTITY) {
     throw new InvalidStockMovementError(`Quantity must be greater than 0 and at most ${MAX_QUANTITY}`);
   }
@@ -247,10 +305,14 @@ function toThousandths(quantity: number, unit: UnitOfMeasure): number {
   if (fromThousandths(thousandths) !== quantity) {
     throw new InvalidStockMovementError("Quantity must have at most three decimal places");
   }
+  return thousandths;
+}
+
+// Throws InvalidStockMovementError for a quantity in thousandths that the Unit of measure does not allow.
+function checkUnit(thousandths: number, unit: UnitOfMeasure): void {
   if (unit === "pcs" && thousandths % THOUSANDTHS_PER_UNIT !== 0) {
     throw new InvalidStockMovementError("Quantity in pieces must be a whole number");
   }
-  return thousandths;
 }
 
 function fromThousandths(thousandths: number): number {

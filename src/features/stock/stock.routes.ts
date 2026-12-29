@@ -3,11 +3,13 @@ import type { Db } from "../../shared/db/client.ts";
 import {
   createProduct,
   findProductById,
+  InsufficientStockError,
   InvalidProductError,
   InvalidStockMovementError,
   listProducts,
   listStockLevels,
   recordReceipt,
+  recordWriteOff,
   renameProduct,
   SkuInUseError,
   type NewProduct,
@@ -116,6 +118,34 @@ export function stockRouter(db: Db): Router {
     }
   });
 
+  // Checks the body (400) before the Product (404) and the Stock Level (409).
+  // Only the pieces rule needs the Product, so it comes after the 404.
+  router.post("/products/:id/write-offs", requireStorekeeper, (req, res) => {
+    const body: unknown = req.body;
+    if (!isNewStockMovement(body)) {
+      res.status(400).json({ error: "Body must be {quantity, note?} with a number quantity and a string note" });
+      return;
+    }
+    try {
+      const writeOff = recordWriteOff(db, parseProductId(req.params.id), body, res.locals.employee.id);
+      if (!writeOff) {
+        res.status(404).json({ error: "Not found" });
+        return;
+      }
+      res.status(201).json(movementToJson(writeOff));
+    } catch (err) {
+      if (err instanceof InvalidStockMovementError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      if (err instanceof InsufficientStockError) {
+        res.status(409).json({ error: err.message, stockLevel: err.stockLevel });
+        return;
+      }
+      throw err;
+    }
+  });
+
   router.get("/stock-levels", (_req, res) => {
     res.json(listStockLevels(db));
   });
@@ -134,8 +164,14 @@ const requireStorekeeper: RequestHandler = (_req, res, next) => {
 
 // A non-integer id finds no Product, like an unknown one.
 function findProduct(db: Db, id: string | string[]): Product | null {
+  const number = parseProductId(id);
+  return number === null ? null : findProductById(db, number);
+}
+
+// Returns null for an id that cannot name a Product.
+function parseProductId(id: string | string[]): number | null {
   const number = typeof id === "string" && /^\d+$/.test(id) ? Number(id) : NaN;
-  return Number.isSafeInteger(number) ? findProductById(db, number) : null;
+  return Number.isSafeInteger(number) ? number : null;
 }
 
 function isNewProduct(body: unknown): body is NewProduct {

@@ -85,6 +85,11 @@ A Product is `{"id": 1, "name": "...", "sku": "...", "unit": "kg", "reorderLevel
 - `POST /products/:id/receipts` (Storekeeper only): body `{"quantity": 1.25, "note": "..."}`; `note` is optional. Records a Receipt.
   - `201 {"id": 1, "productId": 1, "type": "receipt", "quantity": 1.25, "note": "...", "recordedAt": "<ISO 8601>", "recordedBy": {"id": 2, "name": "..."}}`. The server sets `recordedAt` and `recordedBy` (the signed-in Employee); the client cannot. The note is stored without surrounding spaces; an empty note becomes `null`.
   - `400 {"error":"..."}` for an invalid quantity or a note longer than 500 characters.
+- `POST /products/:id/write-offs` (Storekeeper only): body `{"quantity": 1.25, "note": "..."}`; `note` is optional. Records a Write-off for any reason: sale, damage, loss or own use. The checks run in this order: body, Product, Stock Level.
+  - `201` with the Stock Movement, as for a Receipt, but with `"type": "write-off"`. The Stock Level goes down by the quantity. A Write-off of exactly the Stock Level is allowed and leaves `0`.
+  - `400 {"error":"..."}` for an invalid quantity or note, by the same rules as for a Receipt. The rule that a quantity in `pcs` is whole needs the Product, so for an unknown Product it gives `404`.
+  - `404 {"error":"Not found"}` for an unknown Product.
+  - `409 {"error":"Write-off is larger than the Stock Level", "stockLevel": 0.3}` when the quantity is larger than the current Stock Level, even by `0.001`. Nothing is recorded, so a Stock Level is never negative.
 - `GET /stock-levels`: `200` with one row per Product, sorted like `GET /products`: `{"productId": 1, "name": "...", "sku": "...", "unit": "kg", "stockLevel": 2.5}`. A Product with no Stock Movements has `stockLevel: 0`.
 
 Stock Movements are never changed or deleted, and Products are never deleted: there are no endpoints for it. See `docs/adr/0005-append-only-stock-movements.md`.

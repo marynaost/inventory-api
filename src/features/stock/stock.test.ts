@@ -303,7 +303,25 @@ describe("stock access", () => {
       expect(res.status).toBe(403);
       expect(res.body).toEqual({ error: "Forbidden" });
     }
-    expect((await getStockLevels()).body).toEqual([expect.objectContaining({ stockLevel: 0 })]);
+    await expectNothingRecorded();
+  });
+
+  it("returns 403 to an Administrator who records a Write-off, even with an invalid body or id, and records nothing", async () => {
+    const product = await addProduct(flour);
+    await addReceipt(product.id, 5);
+
+    for (const [id, body] of [
+      [product.id, { quantity: 1 }],
+      [product.id, { quantity: 6 }],
+      [product.id, {}],
+      [999, { quantity: 1 }],
+    ] as const) {
+      const res = await postWriteOff(id, body, adminToken);
+
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ error: "Forbidden" });
+    }
+    await expectStockLevel(5);
   });
 
   it("returns 401 on every stock endpoint without a valid token, and records nothing", async () => {
@@ -313,13 +331,14 @@ describe("stock access", () => {
       const auth = (req: request.Test) => (token === undefined ? req : req.set("Authorization", `Bearer ${token}`));
       for (const res of [
         await auth(request(app).post(`/products/${product.id}/receipts`)).send({ quantity: 1 }),
+        await auth(request(app).post(`/products/${product.id}/write-offs`)).send({ quantity: 1 }),
         await auth(request(app).get("/stock-levels")),
       ]) {
         expect(res.status).toBe(401);
         expect(res.body).toEqual({ error: "Unauthorized" });
       }
     }
-    expect((await getStockLevels()).body).toEqual([expect.objectContaining({ stockLevel: 0 })]);
+    await expectNothingRecorded();
   });
 });
 
@@ -385,8 +404,24 @@ function postReceipt(productId: number | string, body?: unknown, token = keeperT
     .send(body as object);
 }
 
+function postWriteOff(productId: number | string, body?: unknown, token = keeperToken) {
+  return request(app)
+    .post(`/products/${productId}/write-offs`)
+    .set("Authorization", `Bearer ${token}`)
+    .send(body as object);
+}
+
 function getStockLevels(token = keeperToken) {
   return request(app).get("/stock-levels").set("Authorization", `Bearer ${token}`);
+}
+
+// For tests with exactly one Product.
+async function expectStockLevel(stockLevel: number): Promise<void> {
+  expect((await getStockLevels()).body).toEqual([expect.objectContaining({ stockLevel })]);
+}
+
+async function expectNothingRecorded(): Promise<void> {
+  await expectStockLevel(0);
 }
 
 async function addReceipt(productId: number, quantity: number): Promise<void> {
@@ -481,7 +516,7 @@ describe("POST /products/:id/receipts", () => {
 
     expect(res.status).toBe(400);
     expect(res.body).toEqual({ error: expect.any(String) });
-    expect((await getStockLevels()).body).toEqual([expect.objectContaining({ stockLevel: 0 })]);
+    await expectNothingRecorded();
   });
 
   it("returns 400 for a fractional quantity of a Product counted in pieces and records nothing", async () => {
@@ -491,7 +526,7 @@ describe("POST /products/:id/receipts", () => {
 
     expect(res.status).toBe(400);
     expect(res.body).toEqual({ error: expect.any(String) });
-    expect((await getStockLevels()).body).toEqual([expect.objectContaining({ stockLevel: 0 })]);
+    await expectNothingRecorded();
   });
 
   it("ignores a time and an Employee sent by the client", async () => {
@@ -590,5 +625,170 @@ describe("GET /stock-levels", () => {
     const res = await getStockLevels();
 
     expect(res.body).toEqual([expect.objectContaining({ name: "Wheat Flour", stockLevel: 1 })]);
+  });
+});
+
+describe("POST /products/:id/write-offs", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("records a Write-off by the signed-in Storekeeper at the server time, answers with it, and lowers the Stock Level", async () => {
+    const product = await addProduct(flour);
+    await addReceipt(product.id, 5);
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-04T05:06:07.089Z") });
+
+    const res = await postWriteOff(product.id, { quantity: 1.25, note: "Torn bag" });
+
+    expect(res.status).toBe(201);
+    expect(res.body).toEqual({
+      id: expect.any(Number),
+      productId: product.id,
+      type: "write-off",
+      quantity: 1.25,
+      note: "Torn bag",
+      recordedAt: "2026-03-04T05:06:07.089Z",
+      recordedBy: { id: keeperId, name: "Store Keeper" },
+    });
+    await expectStockLevel(3.75);
+  });
+
+  it("returns 409 with the Stock Level for a Write-off larger than the Stock Level by one thousandth and records nothing", async () => {
+    const product = await addProduct(flour);
+    await addReceipt(product.id, 2.5);
+
+    const res = await postWriteOff(product.id, { quantity: 2.501 });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: expect.any(String), stockLevel: 2.5 });
+    await expectStockLevel(2.5);
+  });
+
+  it("allows a Write-off of exactly the Stock Level, which leaves a Stock Level of 0", async () => {
+    const product = await addProduct(flour);
+    await addReceipt(product.id, 0.1);
+    await addReceipt(product.id, 0.2);
+
+    const res = await postWriteOff(product.id, { quantity: 0.3 });
+
+    expect(res.status).toBe(201);
+    await expectStockLevel(0);
+  });
+
+  it("subtracts earlier Write-offs when it checks the Stock Level", async () => {
+    const product = await addProduct(flour);
+    await addReceipt(product.id, 3);
+    expect((await postWriteOff(product.id, { quantity: 2 })).status).toBe(201);
+
+    const res = await postWriteOff(product.id, { quantity: 1.001 });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: expect.any(String), stockLevel: 1 });
+    await expectStockLevel(1);
+  });
+
+  it("returns 409 with a Stock Level of 0 for a Product with no Stock Movements and records nothing", async () => {
+    const product = await addProduct(flour);
+
+    const res = await postWriteOff(product.id, { quantity: 0.001 });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: expect.any(String), stockLevel: 0 });
+    await expectNothingRecorded();
+  });
+
+  it.each([
+    ["no note", {}, null],
+    ["an empty note", { note: "  " }, null],
+    ["a note with surrounding spaces", { note: "  Damaged " }, "Damaged"],
+    ["a note of 500 characters", { note: "x".repeat(500) }, "x".repeat(500)],
+  ])("accepts %s", async (_label, override, expected) => {
+    const product = await addProduct(flour);
+    await addReceipt(product.id, 1);
+
+    const res = await postWriteOff(product.id, { quantity: 1, ...override });
+
+    expect(res.status).toBe(201);
+    expect(res.body.note).toBe(expected);
+  });
+
+  it("accepts a quantity that is inexact in floating point", async () => {
+    const product = await addProduct(flour);
+    await addReceipt(product.id, 2);
+
+    const res = await postWriteOff(product.id, { quantity: 1.1 });
+
+    expect(res.status).toBe(201);
+    expect(res.body.quantity).toBe(1.1);
+    await expectStockLevel(0.9);
+  });
+
+  const invalidWriteOffs = [
+    ["no body", undefined],
+    ["an array", [{ quantity: 1 }]],
+    ["a missing quantity", { note: "Damaged" }],
+    ["a quantity as a string", { quantity: "1" }],
+    ["a null quantity", { quantity: null }],
+    ["a zero quantity", { quantity: 0 }],
+    ["a negative quantity", { quantity: -1 }],
+    ["a quantity with four decimal places", { quantity: 1.2345 }],
+    ["a quantity below one thousandth", { quantity: 0.0001 }],
+    ["a quantity above the largest", { quantity: 1_000_000_000.001 }],
+    ["a huge quantity", { quantity: 1e300 }],
+    ["a non-string note", { quantity: 1, note: 42 }],
+    ["a note of 501 characters", { quantity: 1, note: "x".repeat(501) }],
+  ] as const;
+
+  it.each(invalidWriteOffs)("returns 400 for %s and records nothing", async (_label, body) => {
+    const product = await addProduct(flour);
+    await addReceipt(product.id, 5);
+
+    const res = await postWriteOff(product.id, body);
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: expect.any(String) });
+    await expectStockLevel(5);
+  });
+
+  it("returns 400 for a fractional quantity of a Product counted in pieces and records nothing", async () => {
+    const product = await addProduct({ name: "Eggs", sku: "EG-1", unit: "pcs" });
+    await addReceipt(product.id, 5);
+
+    const res = await postWriteOff(product.id, { quantity: 0.5 });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: expect.any(String) });
+    await expectStockLevel(5);
+  });
+
+  it.each(invalidWriteOffs)("returns 400, not 404, for %s on an unknown Product", async (_label, body) => {
+    await addProduct(flour);
+
+    for (const id of ["999", "abc"]) {
+      const res = await postWriteOff(id, body);
+
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("returns 404 for a fractional quantity in pieces on an unknown Product, whose Unit of measure is unknown", async () => {
+    await addProduct({ name: "Eggs", sku: "EG-1", unit: "pcs" });
+
+    const res = await postWriteOff("999", { quantity: 0.5 });
+
+    expect(res.status).toBe(404);
+  });
+
+  it.each([
+    ["an unknown id", "999"],
+    ["a non-integer id", "abc"],
+    ["a fractional id", "1.5"],
+  ])("returns 404, not 409, for %s", async (_label, id) => {
+    await addProduct(flour);
+
+    const res = await postWriteOff(id, { quantity: 1 });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Not found" });
   });
 });
