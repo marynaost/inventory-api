@@ -357,7 +357,7 @@ describe("access", () => {
   });
 
   it("returns 403 to an Administrator who adds a Product, even with an invalid body, and adds nothing", async () => {
-    for (const body of [flour, {}]) {
+    for (const body of [flour, { ...flour, reorderLevel: 2 }, {}]) {
       const res = await postProduct(body, adminToken);
 
       expect(res.status).toBe(403);
@@ -366,10 +366,10 @@ describe("access", () => {
     expect((await getProducts()).body).toEqual([]);
   });
 
-  it("returns 403 to an Administrator who renames a Product, even with an invalid body, and changes nothing", async () => {
-    const created = await addProduct(flour);
+  it("returns 403 to an Administrator who changes a Product, even with an invalid body, and changes nothing", async () => {
+    const created = await addProduct({ ...flour, reorderLevel: 1 });
 
-    for (const body of [{ name: "Wheat Flour" }, {}]) {
+    for (const body of [{ name: "Wheat Flour" }, { reorderLevel: 2 }, { reorderLevel: null }, {}]) {
       const res = await patchProduct(created.id, body, adminToken);
 
       expect(res.status).toBe(403);
@@ -589,11 +589,12 @@ describe("GET /stock-levels", () => {
     const res = await getStockLevels();
 
     expect(res.status).toBe(200);
+    const noReorder = { reorderLevel: null, needsReorder: false };
     expect(res.body).toEqual([
-      { productId: eggs.id, name: "Eggs", sku: "EG-1", unit: "pcs", stockLevel: 10 },
-      { productId: flourA.id, name: "flour", sku: "FL-1", unit: "kg", stockLevel: 0 },
-      { productId: flourB.id, name: "Flour", sku: "FL-2", unit: "g", stockLevel: 0 },
-      { productId: sugar.id, name: "Sugar", sku: "SU-1", unit: "kg", stockLevel: 2.5 },
+      { productId: eggs.id, name: "Eggs", sku: "EG-1", unit: "pcs", stockLevel: 10, ...noReorder },
+      { productId: flourA.id, name: "flour", sku: "FL-1", unit: "kg", stockLevel: 0, ...noReorder },
+      { productId: flourB.id, name: "Flour", sku: "FL-2", unit: "g", stockLevel: 0, ...noReorder },
+      { productId: sugar.id, name: "Sugar", sku: "SU-1", unit: "kg", stockLevel: 2.5, ...noReorder },
     ]);
   });
 
@@ -911,5 +912,268 @@ describe("GET /products/:id/movements", () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual([expect.objectContaining({ type: "receipt", quantity: 2 })]);
+  });
+});
+
+// Reorder Levels
+
+const eggs = { name: "Eggs", sku: "EG-1", unit: "pcs" };
+
+describe("Reorder Level on POST /products", () => {
+  it("adds a Product with a Reorder Level and shows it on GET /products and GET /products/:id", async () => {
+    const res = await postProduct({ ...flour, reorderLevel: 2.5 });
+
+    expect(res.status).toBe(201);
+    expect(res.body.reorderLevel).toBe(2.5);
+    expect((await getProduct(res.body.id)).body).toEqual(res.body);
+    expect((await getProducts()).body).toEqual([res.body]);
+  });
+
+  it.each([
+    ["zero", flour, 0],
+    ["a value that is inexact in floating point", flour, 1.1],
+    ["three decimal places", flour, 0.001],
+    ["the largest value", flour, 1_000_000_000],
+    ["a whole number in pieces", eggs, 12],
+    ["null, as no Reorder Level", flour, null],
+  ])("accepts %s", async (_label, product, reorderLevel) => {
+    const res = await postProduct({ ...product, reorderLevel });
+
+    expect(res.status).toBe(201);
+    expect(res.body.reorderLevel).toBe(reorderLevel);
+  });
+
+  it.each([
+    ["a negative value", flour, -1],
+    ["the smallest negative value", flour, -0.001],
+    ["more than three decimal places", flour, 1.2345],
+    ["a value above 1,000,000,000", flour, 1_000_000_000.001],
+    ["a fraction in pieces", eggs, 0.5],
+    ["a string", flour, "5"],
+    ["a boolean", flour, true],
+    ["an object", flour, { value: 5 }],
+  ])("returns 400 for %s and adds nothing", async (_label, product, reorderLevel) => {
+    const res = await postProduct({ ...product, reorderLevel });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: expect.any(String) });
+    expect((await getProducts()).body).toEqual([]);
+  });
+});
+
+describe("Reorder Level on PATCH /products/:id", () => {
+  it("sets a Reorder Level alone, keeping the name", async () => {
+    const created = await addProduct(flour);
+
+    const res = await patchProduct(created.id, { reorderLevel: 3 });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ...created, reorderLevel: 3 });
+    expect((await getProduct(created.id)).body).toEqual({ ...created, reorderLevel: 3 });
+  });
+
+  it("changes the Reorder Level and the name together", async () => {
+    const created = await addProduct({ ...flour, reorderLevel: 3 });
+
+    const res = await patchProduct(created.id, { name: " Wheat Flour ", reorderLevel: 0.75 });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ...created, name: "Wheat Flour", reorderLevel: 0.75 });
+    expect((await getProduct(created.id)).body).toEqual(res.body);
+  });
+
+  it("keeps the Reorder Level when only the name changes", async () => {
+    const created = await addProduct({ ...flour, reorderLevel: 3 });
+
+    const res = await patchProduct(created.id, { name: "Wheat Flour" });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ...created, name: "Wheat Flour" });
+  });
+
+  it("removes the Reorder Level with null", async () => {
+    const created = await addProduct({ ...flour, reorderLevel: 3 });
+
+    const res = await patchProduct(created.id, { reorderLevel: null });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ...created, reorderLevel: null });
+    expect((await getProduct(created.id)).body).toEqual({ ...created, reorderLevel: null });
+  });
+
+  it("sets a Reorder Level of 0", async () => {
+    const created = await addProduct({ ...flour, reorderLevel: 3 });
+
+    const res = await patchProduct(created.id, { reorderLevel: 0 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.reorderLevel).toBe(0);
+  });
+
+  it.each([
+    ["a negative value", flour, { reorderLevel: -1 }],
+    ["more than three decimal places", flour, { reorderLevel: 1.2345 }],
+    ["a value above 1,000,000,000", flour, { reorderLevel: 1_000_000_001 }],
+    ["a fraction in pieces", eggs, { reorderLevel: 0.5 }],
+    ["a string", flour, { reorderLevel: "5" }],
+    ["a valid name with an invalid Reorder Level", flour, { name: "Wheat Flour", reorderLevel: -1 }],
+    ["a valid Reorder Level with an invalid name", flour, { name: " ", reorderLevel: 1 }],
+    ["a valid Reorder Level with a SKU", flour, { reorderLevel: 1, sku: "FL-002" }],
+  ])("returns 400 for %s and changes nothing", async (_label, product, body) => {
+    const created = await addProduct({ ...product, reorderLevel: 3 });
+
+    const res = await patchProduct(created.id, body);
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({ error: expect.any(String) });
+    expect((await getProduct(created.id)).body).toEqual(created);
+  });
+
+  it("returns 404 for an unknown id", async () => {
+    const res = await patchProduct(999, { reorderLevel: 1 });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: "Not found" });
+  });
+});
+
+function getStockLevelsWhere(needsReorder: string, token = keeperToken) {
+  return request(app).get("/stock-levels").query({ needsReorder }).set("Authorization", `Bearer ${token}`);
+}
+
+describe("needsReorder on GET /stock-levels", () => {
+  it("shows the Reorder Level of each row", async () => {
+    const product = await addProduct({ ...flour, reorderLevel: 1.5 });
+    await addReceipt(product.id, 2);
+
+    const res = await getStockLevels();
+
+    expect(res.body).toEqual([
+      {
+        productId: product.id,
+        name: "Flour",
+        sku: "FL-001",
+        unit: "kg",
+        stockLevel: 2,
+        reorderLevel: 1.5,
+        needsReorder: false,
+      },
+    ]);
+  });
+
+  it.each([
+    ["below", 1.999, true],
+    ["at", 2, true],
+    ["above", 2.001, false],
+  ])("for a Stock Level %s the Reorder Level, needsReorder is %s", async (_label, stockLevel, needsReorder) => {
+    const product = await addProduct({ ...flour, reorderLevel: 2 });
+    await addReceipt(product.id, stockLevel);
+
+    const res = await getStockLevels();
+
+    expect(res.body).toEqual([expect.objectContaining({ stockLevel, reorderLevel: 2, needsReorder })]);
+  });
+
+  it("compares exact sums: 0.1 + 0.2 is at a Reorder Level of 0.3", async () => {
+    const product = await addProduct({ ...flour, reorderLevel: 0.3 });
+    await addReceipt(product.id, 0.1);
+    await addReceipt(product.id, 0.2);
+
+    const res = await getStockLevels();
+
+    expect(res.body).toEqual([expect.objectContaining({ stockLevel: 0.3, needsReorder: true })]);
+  });
+
+  it("is false without a Reorder Level, even at a Stock Level of 0", async () => {
+    await addProduct(flour);
+
+    const res = await getStockLevels();
+
+    expect(res.body).toEqual([expect.objectContaining({ stockLevel: 0, reorderLevel: null, needsReorder: false })]);
+  });
+
+  it("is true at a Stock Level of 0 with a Reorder Level of 0", async () => {
+    await addProduct({ ...flour, reorderLevel: 0 });
+
+    const res = await getStockLevels();
+
+    expect(res.body).toEqual([expect.objectContaining({ stockLevel: 0, reorderLevel: 0, needsReorder: true })]);
+  });
+
+  it("follows a Write-off, a changed Reorder Level and a removed one", async () => {
+    const product = await addProduct({ ...flour, reorderLevel: 1 });
+    await addReceipt(product.id, 3);
+    const needsReorder = async () => (await getStockLevels()).body[0].needsReorder;
+
+    expect(await needsReorder()).toBe(false);
+    expect((await postWriteOff(product.id, { quantity: 2 })).status).toBe(201);
+    expect(await needsReorder()).toBe(true);
+    await patchProduct(product.id, { reorderLevel: 0.5 });
+    expect(await needsReorder()).toBe(false);
+    await patchProduct(product.id, { reorderLevel: 5 });
+    expect(await needsReorder()).toBe(true);
+    await patchProduct(product.id, { reorderLevel: null });
+    expect(await needsReorder()).toBe(false);
+  });
+
+  describe("filter", () => {
+    // Apples and Butter need reordering; Bread and Cheese do not.
+    let low: { id: number };
+    let empty: { id: number };
+    let enough: { id: number };
+    let unflagged: { id: number };
+
+    beforeEach(async () => {
+      low = await addProduct({ name: "Apples", sku: "AP-1", unit: "pcs", reorderLevel: 10 });
+      enough = await addProduct({ name: "Bread", sku: "BR-1", unit: "pcs", reorderLevel: 2 });
+      unflagged = await addProduct({ name: "Cheese", sku: "CH-1", unit: "kg" });
+      empty = await addProduct({ name: "Butter", sku: "BU-1", unit: "kg", reorderLevel: 0 });
+      await addReceipt(low.id, 4);
+      await addReceipt(enough.id, 5);
+    });
+
+    const productIds = (body: { productId: number }[]) => body.map((row) => row.productId);
+
+    it("needsReorder=true lists only the Products that need reordering, sorted by name", async () => {
+      const res = await getStockLevelsWhere("true");
+
+      expect(res.status).toBe(200);
+      expect(res.body.every((row: { needsReorder: boolean }) => row.needsReorder)).toBe(true);
+      expect(productIds(res.body)).toEqual([low.id, empty.id]);
+    });
+
+    it("needsReorder=false lists only the others, sorted by name", async () => {
+      const res = await getStockLevelsWhere("false");
+
+      expect(res.status).toBe(200);
+      expect(res.body.every((row: { needsReorder: boolean }) => !row.needsReorder)).toBe(true);
+      expect(productIds(res.body)).toEqual([enough.id, unflagged.id]);
+    });
+
+    it("lets an Administrator filter", async () => {
+      const res = await getStockLevelsWhere("true", adminToken);
+
+      expect(res.status).toBe(200);
+      expect(res.body).toHaveLength(2);
+    });
+
+    it.each(["", "TRUE", "True", "1", "0", "yes", "null", " true"])(
+      'returns 400 for needsReorder="%s"',
+      async (value) => {
+        const res = await getStockLevelsWhere(value);
+
+        expect(res.status).toBe(400);
+        expect(res.body).toEqual({ error: expect.any(String) });
+      },
+    );
+
+    it("returns 400 for needsReorder given twice", async () => {
+      const res = await request(app)
+        .get("/stock-levels?needsReorder=true&needsReorder=false")
+        .set("Authorization", `Bearer ${keeperToken}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: expect.any(String) });
+    });
   });
 });

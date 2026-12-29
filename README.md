@@ -71,17 +71,17 @@ Only a Storekeeper may change stock data; an Administrator gets `403 {"error":"F
 
 Quantities are JSON numbers in the Product's Unit of measure: greater than zero, at most 1,000,000,000, with at most three decimal places, and whole for `pcs`. A string such as `"1"` is refused. See `docs/adr/0006-quantities-as-integer-thousandths.md`.
 
-A Product is `{"id": 1, "name": "...", "sku": "...", "unit": "kg", "reorderLevel": null, "createdAt": "<ISO 8601>"}`.
+A Product is `{"id": 1, "name": "...", "sku": "...", "unit": "kg", "reorderLevel": null, "createdAt": "<ISO 8601>"}`. `reorderLevel` is a number or `null` (no Reorder Level). A Reorder Level follows the rules for quantities, except that `0` is allowed.
 
-- `POST /products` (Storekeeper only): body `{"name": "...", "sku": "...", "unit": "kg"}`. `unit` is one of `pcs`, `kg`, `g`, `l`, `m`.
-  - `201` with the Product. The name and the SKU are stored without surrounding spaces; the SKU keeps its letter case.
-  - `400 {"error":"..."}` for a missing field, a name that is empty or longer than 200 characters, a SKU that is empty, longer than 64 characters or contains spaces, or an unknown Unit of measure.
+- `POST /products` (Storekeeper only): body `{"name": "...", "sku": "...", "unit": "kg", "reorderLevel": 2.5}`; `reorderLevel` is optional. `unit` is one of `pcs`, `kg`, `g`, `l`, `m`.
+  - `201` with the Product. The name and the SKU are stored without surrounding spaces; the SKU keeps its letter case. Without `reorderLevel`, the Product has `reorderLevel: null`.
+  - `400 {"error":"..."}` for a missing field, a name that is empty or longer than 200 characters, a SKU that is empty, longer than 64 characters or contains spaces, an unknown Unit of measure, or an invalid Reorder Level.
   - `409 {"error":"SKU already in use"}` for a SKU another Product has, in any letter case.
 - `GET /products`: `200` with all Products, sorted by name ignoring letter case, then by id.
 - `GET /products/:id`: `200` with the Product.
-- `PATCH /products/:id` (Storekeeper only): body `{"name": "..."}`. Renames the Product.
+- `PATCH /products/:id` (Storekeeper only): body with `name`, `reorderLevel` or both, for example `{"reorderLevel": 3}`. A field that is not sent stays as it is; `"reorderLevel": null` removes the Reorder Level.
   - `200` with the updated Product.
-  - `400 {"error":"..."}` for an invalid name, or a body that contains `sku` or `unit`: they never change.
+  - `400 {"error":"..."}` for a body with neither field, an invalid name or Reorder Level, or a body that contains `sku` or `unit`: they never change.
 - `POST /products/:id/receipts` (Storekeeper only): body `{"quantity": 1.25, "note": "..."}`; `note` is optional. Records a Receipt.
   - `201 {"id": 1, "productId": 1, "type": "receipt", "quantity": 1.25, "note": "...", "recordedAt": "<ISO 8601>", "recordedBy": {"id": 2, "name": "..."}}`. The server sets `recordedAt` and `recordedBy` (the signed-in Employee); the client cannot. The note is stored without surrounding spaces; an empty note becomes `null`.
   - `400 {"error":"..."}` for an invalid quantity or a note longer than 500 characters.
@@ -91,7 +91,9 @@ A Product is `{"id": 1, "name": "...", "sku": "...", "unit": "kg", "reorderLevel
   - `404 {"error":"Not found"}` for an unknown Product.
   - `409 {"error":"Write-off is larger than the Stock Level", "stockLevel": 0.3}` when the quantity is larger than the current Stock Level, even by `0.001`. Nothing is recorded, so a Stock Level is never negative.
 - `GET /products/:id/movements`: `200` with all Stock Movements of the Product, each in the same shape as the `201` answer of a Receipt or Write-off. `recordedBy` names the Employee who recorded it. Newest first; Stock Movements with the same `recordedAt` are ordered by id, highest first. A Product with no Stock Movements gives `200 []`.
-- `GET /stock-levels`: `200` with one row per Product, sorted like `GET /products`: `{"productId": 1, "name": "...", "sku": "...", "unit": "kg", "stockLevel": 2.5}`. A Product with no Stock Movements has `stockLevel: 0`.
+- `GET /stock-levels`: `200` with one row per Product, sorted like `GET /products`: `{"productId": 1, "name": "...", "sku": "...", "unit": "kg", "stockLevel": 2.5, "reorderLevel": 3, "needsReorder": true}`. A Product with no Stock Movements has `stockLevel: 0`. `needsReorder` is `true` when the Stock Level is at or below the Reorder Level; a Product without a Reorder Level always has `needsReorder: false`, even at `0`.
+  - `GET /stock-levels?needsReorder=true` lists only the rows with `needsReorder: true`; `needsReorder=false` lists only the others.
+  - `400 {"error":"..."}` for any other value of `needsReorder`, including an empty one or the parameter given twice.
 
 Stock Movements are never changed or deleted, and Products are never deleted: there are no endpoints for it. See `docs/adr/0005-append-only-stock-movements.md`.
 

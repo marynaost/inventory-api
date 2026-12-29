@@ -18,6 +18,13 @@ export interface NewProduct {
   name: string;
   sku: string;
   unit: string;
+  reorderLevel?: number | null;
+}
+
+// Fields to change; a missing field stays as it is, a null Reorder Level removes it.
+export interface ProductChanges {
+  name?: string;
+  reorderLevel?: number | null;
 }
 
 export class InvalidProductError extends Error {}
@@ -46,6 +53,7 @@ export function createProduct(db: Db, input: NewProduct): Product {
   if (!isUnitOfMeasure(input.unit)) {
     throw new InvalidProductError(`Unit of measure must be one of: ${UNITS_OF_MEASURE.join(", ")}`);
   }
+  const reorderLevel = toReorderLevel(input.reorderLevel ?? null, input.unit);
 
   // The check and the insert run synchronously, with no await between them,
   // so no other request can insert the same SKU in between.
@@ -60,18 +68,41 @@ export function createProduct(db: Db, input: NewProduct): Product {
   }
   const row = db
     .insert(products)
-    .values({ name, sku, unit: input.unit, createdAt: Date.now() })
+    .values({ name, sku, unit: input.unit, reorderLevel, createdAt: Date.now() })
     .returning()
     .get();
   return toProduct(row);
 }
 
-// Returns the renamed Product, or null if there is none with this id.
-// Throws InvalidProductError for an invalid name.
-export function renameProduct(db: Db, id: number, newName: string): Product | null {
-  const name = normalizeName(newName);
-  const row = db.update(products).set({ name }).where(eq(products.id, id)).returning().get();
+// Returns the updated Product, or null if there is none with this id.
+// Throws InvalidProductError for an invalid name or Reorder Level.
+export function updateProduct(db: Db, id: number, changes: ProductChanges): Product | null {
+  const product = findProductById(db, id);
+  if (!product) {
+    return null;
+  }
+  const values: Partial<typeof products.$inferInsert> = {};
+  if (changes.name !== undefined) {
+    values.name = normalizeName(changes.name);
+  }
+  if (changes.reorderLevel !== undefined) {
+    values.reorderLevel = toReorderLevel(changes.reorderLevel, product.unit);
+  }
+  if (Object.keys(values).length === 0) {
+    return product;
+  }
+  const row = db.update(products).set(values).where(eq(products.id, id)).returning().get();
   return row ? toProduct(row) : null;
+}
+
+// Returns the Reorder Level in thousandths, or null for none. Throws InvalidProductError.
+function toReorderLevel(reorderLevel: number | null, unit: UnitOfMeasure): number | null {
+  if (reorderLevel === null) {
+    return null;
+  }
+  const thousandths = toThousandths(reorderLevel, REORDER_LEVEL_RULE);
+  checkUnit(thousandths, unit, REORDER_LEVEL_RULE);
+  return thousandths;
 }
 
 // Returns the name trimmed, or throws InvalidProductError.
@@ -114,8 +145,7 @@ function toProduct(row: typeof products.$inferSelect): Product {
     name: row.name,
     sku: row.sku,
     unit: row.unit,
-    // The Reorder Level column comes with ticket 05.
-    reorderLevel: null,
+    reorderLevel: row.reorderLevel === null ? null : fromThousandths(row.reorderLevel),
     createdAt: new Date(row.createdAt),
   };
 }
@@ -284,6 +314,13 @@ export interface StockLevel {
   sku: string;
   unit: UnitOfMeasure;
   stockLevel: number;
+  reorderLevel: number | null;
+  needsReorder: boolean;
+}
+
+export interface StockLevelFilter {
+  // Keeps only the rows whose needsReorder has this value.
+  needsReorder?: boolean;
 }
 
 // The Stock Level in thousandths, 0 when there are no Stock Movements.
@@ -293,7 +330,8 @@ const stockLevelSum = sql<number>`coalesce(sum(case ${stockMovements.type}
 end), 0)`;
 
 // One row per Product, sorted like listProducts. The Stock Level is summed in SQL over thousandths, so it is exact.
-export function listStockLevels(db: Db): StockLevel[] {
+// needsReorder compares thousandths, so it is exact too.
+export function listStockLevels(db: Db, filter: StockLevelFilter = {}): StockLevel[] {
   return db
     .select({
       productId: products.id,
@@ -301,12 +339,19 @@ export function listStockLevels(db: Db): StockLevel[] {
       sku: products.sku,
       unit: products.unit,
       stockLevel: stockLevelSum,
+      reorderLevel: products.reorderLevel,
     })
     .from(products)
     .leftJoin(stockMovements, eq(stockMovements.productId, products.id))
     .groupBy(products.id)
     .all()
-    .map((row) => ({ ...row, stockLevel: fromThousandths(row.stockLevel) }))
+    .map((row) => ({
+      ...row,
+      stockLevel: fromThousandths(row.stockLevel),
+      reorderLevel: row.reorderLevel === null ? null : fromThousandths(row.reorderLevel),
+      needsReorder: row.reorderLevel !== null && row.stockLevel <= row.reorderLevel,
+    }))
+    .filter((row) => filter.needsReorder === undefined || row.needsReorder === filter.needsReorder)
     .sort((a, b) => byName({ id: a.productId, name: a.name }, { id: b.productId, name: b.name }));
 }
 
@@ -317,26 +362,39 @@ const THOUSANDTHS_PER_UNIT = 1000;
 // Keeps every sum of quantities far inside the safe integer range.
 const MAX_QUANTITY = 1_000_000_000;
 
-// Returns a quantity greater than zero in thousandths, or throws InvalidStockMovementError.
+// A Stock Movement's quantity and a Reorder Level follow the same rules, except that a Reorder Level may be 0.
+interface QuantityRule {
+  // Names the value in error messages.
+  label: string;
+  allowZero: boolean;
+  error: new (message: string) => Error;
+}
+
+const QUANTITY_RULE: QuantityRule = { label: "Quantity", allowZero: false, error: InvalidStockMovementError };
+const REORDER_LEVEL_RULE: QuantityRule = { label: "Reorder Level", allowZero: true, error: InvalidProductError };
+
+// Returns the value in thousandths, or throws the rule's error.
 // The rule for the Unit of measure is checked by checkUnit.
-function toThousandths(quantity: number): number {
-  if (!Number.isFinite(quantity) || quantity <= 0 || quantity > MAX_QUANTITY) {
-    throw new InvalidStockMovementError(`Quantity must be greater than 0 and at most ${MAX_QUANTITY}`);
+function toThousandths(value: number, rule: QuantityRule = QUANTITY_RULE): number {
+  const tooSmall = rule.allowZero ? value < 0 : value <= 0;
+  if (!Number.isFinite(value) || tooSmall || value > MAX_QUANTITY) {
+    const lowest = rule.allowZero ? "at least 0" : "greater than 0";
+    throw new rule.error(`${rule.label} must be ${lowest} and at most ${MAX_QUANTITY}`);
   }
-  const thousandths = Math.round(quantity * THOUSANDTHS_PER_UNIT);
+  const thousandths = Math.round(value * THOUSANDTHS_PER_UNIT);
   // Compares the numbers back, not the product with an integer: 1.1 * 1000 is 1100.0000000000002.
   // thousandths / 1000 is the number nearest to the decimal with three places,
-  // so it equals the quantity exactly when the quantity has at most three decimal places.
-  if (fromThousandths(thousandths) !== quantity) {
-    throw new InvalidStockMovementError("Quantity must have at most three decimal places");
+  // so it equals the value exactly when the value has at most three decimal places.
+  if (fromThousandths(thousandths) !== value) {
+    throw new rule.error(`${rule.label} must have at most three decimal places`);
   }
   return thousandths;
 }
 
-// Throws InvalidStockMovementError for a quantity in thousandths that the Unit of measure does not allow.
-function checkUnit(thousandths: number, unit: UnitOfMeasure): void {
+// Throws the rule's error for a value in thousandths that the Unit of measure does not allow.
+function checkUnit(thousandths: number, unit: UnitOfMeasure, rule: QuantityRule = QUANTITY_RULE): void {
   if (unit === "pcs" && thousandths % THOUSANDTHS_PER_UNIT !== 0) {
-    throw new InvalidStockMovementError("Quantity in pieces must be a whole number");
+    throw new rule.error(`${rule.label} in pieces must be a whole number`);
   }
 }
 

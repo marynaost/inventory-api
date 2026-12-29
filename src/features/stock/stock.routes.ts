@@ -11,11 +11,12 @@ import {
   listStockMovements,
   recordReceipt,
   recordWriteOff,
-  renameProduct,
   SkuInUseError,
+  updateProduct,
   type NewProduct,
   type NewStockMovement,
   type Product,
+  type ProductChanges,
   type StockMovement,
 } from "./stock.service.ts";
 
@@ -26,7 +27,9 @@ export function stockRouter(db: Db): Router {
   router.post("/products", requireStorekeeper, (req, res) => {
     const body: unknown = req.body;
     if (!isNewProduct(body)) {
-      res.status(400).json({ error: "Body must be {name, sku, unit} with string values" });
+      res.status(400).json({
+        error: "Body must be {name, sku, unit, reorderLevel?} with string values and a number or null reorderLevel",
+      });
       return;
     }
     try {
@@ -72,17 +75,19 @@ export function stockRouter(db: Db): Router {
       res.status(400).json({ error: "SKU and Unit of measure cannot be changed" });
       return;
     }
-    if (typeof body.name !== "string") {
-      res.status(400).json({ error: "Body must have a string name" });
+    if (!isProductChanges(body)) {
+      res.status(400).json({
+        error: "Body must have a string name, a number or null reorderLevel, or both",
+      });
       return;
     }
     try {
-      const renamed = renameProduct(db, product.id, body.name);
-      if (!renamed) {
+      const updated = updateProduct(db, product.id, body);
+      if (!updated) {
         res.status(404).json({ error: "Not found" });
         return;
       }
-      res.json(toJson(renamed));
+      res.json(toJson(updated));
     } catch (err) {
       if (err instanceof InvalidProductError) {
         res.status(400).json({ error: err.message });
@@ -157,8 +162,14 @@ export function stockRouter(db: Db): Router {
     res.json(movements.map(movementToJson));
   });
 
-  router.get("/stock-levels", (_req, res) => {
-    res.json(listStockLevels(db));
+  router.get("/stock-levels", (req, res) => {
+    const { needsReorder } = req.query;
+    if (needsReorder !== undefined && needsReorder !== "true" && needsReorder !== "false") {
+      res.status(400).json({ error: "needsReorder must be true or false" });
+      return;
+    }
+    const filter = needsReorder === undefined ? {} : { needsReorder: needsReorder === "true" };
+    res.json(listStockLevels(db, filter));
   });
 
   return router;
@@ -189,8 +200,21 @@ function isNewProduct(body: unknown): body is NewProduct {
   if (!isObject(body)) {
     return false;
   }
-  const { name, sku, unit } = body;
-  return [name, sku, unit].every((value) => typeof value === "string");
+  const { name, sku, unit, reorderLevel } = body;
+  return [name, sku, unit].every((value) => typeof value === "string") && isReorderLevelOrMissing(reorderLevel);
+}
+
+// At least one of name and reorderLevel; the caller has already refused sku and unit.
+function isProductChanges(body: Record<string, unknown>): body is Record<string, unknown> & ProductChanges {
+  const { name, reorderLevel } = body;
+  if (name === undefined && reorderLevel === undefined) {
+    return false;
+  }
+  return (name === undefined || typeof name === "string") && isReorderLevelOrMissing(reorderLevel);
+}
+
+function isReorderLevelOrMissing(value: unknown): value is number | null | undefined {
+  return value === undefined || value === null || typeof value === "number";
 }
 
 function isNewStockMovement(body: unknown): body is NewStockMovement {

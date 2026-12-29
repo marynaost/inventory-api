@@ -12,6 +12,8 @@ export const products = sqliteTable(
     // Stored trimmed and as typed; unique ignoring letter case.
     sku: text("sku").notNull(),
     unit: text("unit", { enum: UNITS_OF_MEASURE }).notNull(),
+    // Thousandths of the Unit of measure, like a quantity; null when the Product has no Reorder Level.
+    reorderLevel: integer("reorder_level"),
     // Milliseconds since the epoch.
     createdAt: integer("created_at").notNull(),
   },
