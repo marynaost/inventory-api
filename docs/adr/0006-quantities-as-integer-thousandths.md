@@ -5,6 +5,7 @@ Product quantities can be fractional (1.25 kg), with at most three decimal place
 ## Rules
 
 - The API rejects a quantity with more than three decimal places, and a non-whole quantity for a Product counted in pieces (`pcs`), with `400`.
+- The API rejects a single quantity above 1,000,000,000 units with `400`, so that sums of quantities stay far inside the safe integer range.
 - A Stock Level is computed in SQL as the sum of a Product's Receipts minus its Write-offs, over the integer column. It is not stored.
 - Conversion between the API number and the stored integer happens in one place in the `stock` feature.
 
@@ -12,7 +13,7 @@ Product quantities can be fractional (1.25 kg), with at most three decimal place
 
 - Anyone reading the database by hand must divide quantities by 1000.
 - Allowing more than three decimal places later needs a data migration that multiplies every stored quantity.
-- The largest quantity is about 9 × 10¹² units, far beyond what a small shop holds.
+- The integer column can hold about 9 × 10¹² units, far beyond what a small shop holds.
 
 ## Considered options
 

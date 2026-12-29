@@ -4,11 +4,16 @@ import {
   createProduct,
   findProductById,
   InvalidProductError,
+  InvalidStockMovementError,
   listProducts,
+  listStockLevels,
+  recordReceipt,
   renameProduct,
   SkuInUseError,
   type NewProduct,
+  type NewStockMovement,
   type Product,
+  type StockMovement,
 } from "./stock.service.ts";
 
 // Must be mounted after requireAuth, which sets res.locals.employee, and after express.json().
@@ -84,6 +89,37 @@ export function stockRouter(db: Db): Router {
     }
   });
 
+  router.post("/products/:id/receipts", requireStorekeeper, (req, res) => {
+    const product = findProduct(db, req.params.id);
+    if (!product) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    const body: unknown = req.body;
+    if (!isNewStockMovement(body)) {
+      res.status(400).json({ error: "Body must be {quantity, note?} with a number quantity and a string note" });
+      return;
+    }
+    try {
+      const receipt = recordReceipt(db, product.id, body, res.locals.employee.id);
+      if (!receipt) {
+        res.status(404).json({ error: "Not found" });
+        return;
+      }
+      res.status(201).json(movementToJson(receipt));
+    } catch (err) {
+      if (err instanceof InvalidStockMovementError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+  });
+
+  router.get("/stock-levels", (_req, res) => {
+    res.json(listStockLevels(db));
+  });
+
   return router;
 }
 
@@ -110,10 +146,22 @@ function isNewProduct(body: unknown): body is NewProduct {
   return [name, sku, unit].every((value) => typeof value === "string");
 }
 
+function isNewStockMovement(body: unknown): body is NewStockMovement {
+  if (!isObject(body)) {
+    return false;
+  }
+  const { quantity, note } = body;
+  return typeof quantity === "number" && (note === undefined || note === null || typeof note === "string");
+}
+
 function isObject(body: unknown): body is Record<string, unknown> {
   return typeof body === "object" && body !== null && !Array.isArray(body);
 }
 
 function toJson({ id, name, sku, unit, reorderLevel, createdAt }: Product) {
   return { id, name, sku, unit, reorderLevel, createdAt: createdAt.toISOString() };
+}
+
+function movementToJson({ id, productId, type, quantity, note, recordedAt, recordedBy }: StockMovement) {
+  return { id, productId, type, quantity, note, recordedAt: recordedAt.toISOString(), recordedBy };
 }

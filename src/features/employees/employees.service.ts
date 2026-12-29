@@ -1,6 +1,6 @@
 import { argon2, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import type { Db } from "../../shared/db/client.ts";
 import { employees, ROLES } from "./employees.schema.ts";
 
@@ -76,6 +76,18 @@ export async function createEmployee(db: Db, input: NewEmployee): Promise<Employ
 export function findEmployeeById(db: Db, id: number): Employee | null {
   const row = db.select().from(employees).where(eq(employees.id, id)).get();
   return row ? toEmployee(row) : null;
+}
+
+// Returns the id and name of each existing Employee among the given ids, in no particular order.
+export function findEmployeeNames(db: Db, ids: readonly number[]): { id: number; name: string }[] {
+  if (ids.length === 0) {
+    return [];
+  }
+  return db
+    .select({ id: employees.id, name: employees.name })
+    .from(employees)
+    .where(inArray(employees.id, [...ids]))
+    .all();
 }
 
 // Returns the Employee for a matching email and password, otherwise null.

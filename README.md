@@ -65,6 +65,30 @@ Every endpoint except `GET /health` and `POST /auth/login` requires the header `
   - `403 {"error":"Forbidden"}` for a Storekeeper.
   - `409 {"error":"Email already in use"}` for an email that is taken, in any letter case or with surrounding spaces.
 
+### Stock
+
+Only a Storekeeper may change stock data; an Administrator gets `403 {"error":"Forbidden"}` on every write endpoint, before the body or the id is checked. Every Employee may read. A non-integer or unknown Product id gives `404 {"error":"Not found"}`. Times are ISO 8601 strings.
+
+Quantities are JSON numbers in the Product's Unit of measure: greater than zero, at most 1,000,000,000, with at most three decimal places, and whole for `pcs`. A string such as `"1"` is refused. See `docs/adr/0006-quantities-as-integer-thousandths.md`.
+
+A Product is `{"id": 1, "name": "...", "sku": "...", "unit": "kg", "reorderLevel": null, "createdAt": "<ISO 8601>"}`.
+
+- `POST /products` (Storekeeper only): body `{"name": "...", "sku": "...", "unit": "kg"}`. `unit` is one of `pcs`, `kg`, `g`, `l`, `m`.
+  - `201` with the Product. The name and the SKU are stored without surrounding spaces; the SKU keeps its letter case.
+  - `400 {"error":"..."}` for a missing field, a name that is empty or longer than 200 characters, a SKU that is empty, longer than 64 characters or contains spaces, or an unknown Unit of measure.
+  - `409 {"error":"SKU already in use"}` for a SKU another Product has, in any letter case.
+- `GET /products`: `200` with all Products, sorted by name ignoring letter case, then by id.
+- `GET /products/:id`: `200` with the Product.
+- `PATCH /products/:id` (Storekeeper only): body `{"name": "..."}`. Renames the Product.
+  - `200` with the updated Product.
+  - `400 {"error":"..."}` for an invalid name, or a body that contains `sku` or `unit`: they never change.
+- `POST /products/:id/receipts` (Storekeeper only): body `{"quantity": 1.25, "note": "..."}`; `note` is optional. Records a Receipt.
+  - `201 {"id": 1, "productId": 1, "type": "receipt", "quantity": 1.25, "note": "...", "recordedAt": "<ISO 8601>", "recordedBy": {"id": 2, "name": "..."}}`. The server sets `recordedAt` and `recordedBy` (the signed-in Employee); the client cannot. The note is stored without surrounding spaces; an empty note becomes `null`.
+  - `400 {"error":"..."}` for an invalid quantity or a note longer than 500 characters.
+- `GET /stock-levels`: `200` with one row per Product, sorted like `GET /products`: `{"productId": 1, "name": "...", "sku": "...", "unit": "kg", "stockLevel": 2.5}`. A Product with no Stock Movements has `stockLevel: 0`.
+
+Stock Movements are never changed or deleted, and Products are never deleted: there are no endpoints for it. See `docs/adr/0005-append-only-stock-movements.md`.
+
 Error bodies have the shape `{"error": "<message>"}`.
 
 ## Client contract
