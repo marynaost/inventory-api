@@ -124,7 +124,7 @@ src/
   app.ts              # createApp({ db, jwtSecret }): mounts feature routers
   server.ts           # config, database, migrations, listen
   create-admin.ts     # admin:create script: creates an Administrator
-  features/<feature>/ # routes, schema, service, repository, tests
+  features/<feature>/ # routes, schema, service, tests
   shared/             # config, database client, HTTP error handling
 drizzle/              # generated SQL migrations
 ```
