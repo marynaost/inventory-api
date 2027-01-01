@@ -57,18 +57,15 @@ export function createProduct(db: Db, input: NewProduct): Product {
 
   // The check and the insert run synchronously, with no await between them,
   // so no other request can insert the same SKU in between.
-  // It compares with SQLite's lower(), like the unique index, which folds only ASCII letters.
-  const taken = db
-    .select({ id: products.id })
-    .from(products)
-    .where(sql`lower(${products.sku}) = lower(${sku})`)
-    .get();
+  // It compares SKU keys, like the unique index: see products.skuKey.
+  const skuKey = sku.toLowerCase();
+  const taken = db.select({ id: products.id }).from(products).where(eq(products.skuKey, skuKey)).get();
   if (taken) {
     throw new SkuInUseError();
   }
   const row = db
     .insert(products)
-    .values({ name, sku, unit: input.unit, reorderLevel, createdAt: Date.now() })
+    .values({ name, sku, skuKey, unit: input.unit, reorderLevel, createdAt: Date.now() })
     .returning()
     .get();
   return toProduct(row);

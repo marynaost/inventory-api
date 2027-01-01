@@ -114,6 +114,16 @@ describe("POST /products", () => {
     expect((await getProducts()).body).toEqual([existing]);
   });
 
+  it("returns 409 for a Cyrillic SKU already in use in another letter case, and adds nothing", async () => {
+    const existing = await addProduct({ ...flour, sku: "аб-1" });
+
+    const res = await postProduct({ name: "Other Flour", sku: "АБ-1", unit: "g" });
+
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: "SKU already in use" });
+    expect((await getProducts()).body).toEqual([existing]);
+  });
+
   it.each(["pcs", "kg", "g", "l", "m"])("accepts the Unit of measure %s", async (unit) => {
     const res = await postProduct({ ...flour, unit });
 

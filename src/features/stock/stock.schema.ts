@@ -9,15 +9,18 @@ export const products = sqliteTable(
     id: integer("id").primaryKey({ autoIncrement: true }),
     // Stored trimmed.
     name: text("name").notNull(),
-    // Stored trimmed and as typed; unique ignoring letter case.
+    // Stored trimmed and as typed.
     sku: text("sku").notNull(),
+    // The SKU in lower case, folded in JavaScript so that non-ASCII letters fold too; unique.
+    // SQLite's lower() folds only ASCII letters, so an index on lower(sku) cannot serve here.
+    skuKey: text("sku_key").notNull(),
     unit: text("unit", { enum: UNITS_OF_MEASURE }).notNull(),
     // Thousandths of the Unit of measure, like a quantity; null when the Product has no Reorder Level.
     reorderLevel: integer("reorder_level"),
     // Milliseconds since the epoch.
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [uniqueIndex("products_sku_lower_unique").on(sql`lower(${table.sku})`)],
+  (table) => [uniqueIndex("products_sku_key_unique").on(table.skuKey)],
 );
 
 export const STOCK_MOVEMENT_TYPES = ["receipt", "write-off"] as const;
